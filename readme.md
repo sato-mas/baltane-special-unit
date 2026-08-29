@@ -2,7 +2,8 @@
 
 ## Purpose
 
-ギルドSCRAMBLEDEGG様作成の「私の騎士団の好感度のテーブルをローテションしながら記録できるやつ」にMabinogi wikiの会話テーブルの98と99番目の情報を追加しました。
+* ギルドSCRAMBLEDEGG様作成の「私の騎士団の好感度のテーブルをローテションしながら記録できるやつ」にMabinogi wikiの会話テーブルの98と99番目の情報を追加しました。
+* OneDrive を利用して異なるPC間でテーブル位置を同期する機能を追加しました。`OneDrive:Apps/Baltane Special Unit/settings.json`を使用します。
 
 
 ## forked from 
@@ -30,6 +31,7 @@
 
 * https://getbootstrap.jp/docs/5.0/utilities/colors/
     * index.html 内で使用している bootstrap の文字色の説明です。
+
 
 ## Git - amend commit messages
 

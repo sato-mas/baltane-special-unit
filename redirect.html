@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Microsoft sign-in</title>
+  </head>
+  <body>
+    <p>Microsoftアカウントを確認しています...</p>
+    <script type="module">
+      import { broadcastResponseToMainFrame } from "https://esm.unpkg.com/@azure/msal-browser@5.19.0/redirect-bridge?target=es2022";
+      broadcastResponseToMainFrame().catch(function(error) {
+        console.error("MSAL redirect bridge failed:", error);
+      });
+    </script>
+  </body>
+</html>

@@ -200,6 +200,17 @@ function mark_local_settings_changed() {
   }, 750);
 }
 
+function setSyncChecking(checking) {
+  var overlay = document.getElementById("sync-overlay");
+  if (!overlay) return;
+
+  if (checking) {
+    overlay.classList.add("active");
+  } else {
+    overlay.classList.remove("active");
+  }
+}
+
 async function get_onedrive_access_token(interactive) {
   var account = oneDriveMsal.getActiveAccount();
   if (!account) {
@@ -321,6 +332,7 @@ async function sync_with_onedrive(interactive) {
     return oneDriveSyncPromise;
 
   oneDriveSyncPromise = (async function() {
+    setSyncChecking(true);
     try {
       set_onedrive_status("確認中...", "text-muted");
       var token = await get_onedrive_access_token(interactive);
@@ -351,6 +363,7 @@ async function sync_with_onedrive(interactive) {
       console.error("OneDrive sync failed:", error);
       set_onedrive_status("同期失敗", "text-danger");
     } finally {
+      setSyncChecking(false);
       oneDriveSyncPromise = null;
     }
   })();

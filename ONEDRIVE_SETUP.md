@@ -35,7 +35,7 @@ var ONEDRIVE_CLIENT_ID = "81ef77f2-2ef5-4077-a217-152f4161d538";
 - settings.json が無ければ現在の localStorage 値をアップロード
 - 両方にデータがあれば `updatedAt` が新しい側を採用
 - `-3`, `-1`, `+1`, `+3` 操作後、750 ms の debounce で OneDrive に保存
-- PWA が再び前面に来たとき、OneDrive の値を再確認
+- PWA が90秒以上非表示になってから再び前面に来たとき、OneDrive の値を再確認（未サインイン時・自動保存待ち中は除く）
 
 OneDrive 側のファイル形式:
 

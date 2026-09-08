@@ -116,7 +116,6 @@ var ractiveTables = {};
 var oneDriveMsal = null;
 var oneDriveSaveTimer = null;
 var oneDriveSyncPromise = null;
-var oneDriveLastSyncTime = 0;
 
 function get_onedrive_redirect_uri() {
   // MSAL Browser v5 の popup/redirect 用ブリッジページ。
@@ -316,7 +315,6 @@ async function save_settings_to_onedrive(interactive) {
     }
 
     await upload_settings_to_onedrive(token, settings);
-    oneDriveLastSyncTime = Date.now();
     set_onedrive_status("同期済み", "text-success");
     $("#onedrive-signin").text("アカウント変更");
   } catch (error) {
@@ -355,7 +353,6 @@ async function sync_with_onedrive(interactive) {
         await save_settings_to_onedrive(false);
       } else {
         apply_remote_settings(remote);
-        oneDriveLastSyncTime = Date.now();
         set_onedrive_status("同期済み", "text-success");
         $("#onedrive-signin").text("アカウント変更");
       }
@@ -425,14 +422,22 @@ async function initialize_onedrive_sync() {
     set_onedrive_status("サインインが必要", "text-muted");
   }
 
+  var hiddenSince = document.visibilityState === "hidden" ? Date.now() : null;
   document.addEventListener("visibilitychange", function() {
+    if (document.visibilityState === "hidden") {
+      hiddenSince = Date.now();
+      return;
+    }
     if (document.visibilityState !== "visible")
+      return;
+    var hiddenDuration = hiddenSince === null ? 0 : Date.now() - hiddenSince;
+    hiddenSince = null;
+    // ゲームとの短い往復では同期確認を省き、90秒以上離れた場合だけ確認する。
+    if (hiddenDuration < 90000)
       return;
     if (!oneDriveMsal || !oneDriveMsal.getActiveAccount())
       return;
     if (oneDriveSaveTimer)
-      return;
-    if (Date.now() - oneDriveLastSyncTime < 5000)
       return;
     sync_with_onedrive(false);
   });

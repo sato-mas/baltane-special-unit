@@ -17,6 +17,23 @@
       body.sync-error, body.sync-error .modal-content {
         background-color: #fde8e8;
       }
+      #sync-overlay:not([hidden]) {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: rgba(255, 255, 255, 0.65);
+        cursor: wait;
+      }
+      #sync-overlay span {
+        padding: 16px 24px;
+        background: white;
+        border: 1px solid #ddd;
+        border-radius: 6px;
+        color: #333;
+      }
     </style>
   </head>
 
@@ -118,10 +135,10 @@
         <div class="col-xs-12">
           <div class="row">
             <div class="col-xs-8">
-              <button on-click='-3'class="btn btn-primary">-3</button>
-              <button on-click='-1'class="btn btn-primary">-1</button>
-              <button on-click='+1' class="btn btn-default">+1</button>
-              <button on-click='+3' class="btn btn-default">+3</button>
+              <button disabled="{{editLocked}}" on-click='-3'class="btn btn-primary">-3</button>
+              <button disabled="{{editLocked}}" on-click='-1'class="btn btn-primary">-1</button>
+              <button disabled="{{editLocked}}" on-click='+1' class="btn btn-default">+1</button>
+              <button disabled="{{editLocked}}" on-click='+3' class="btn btn-default">+3</button>
             </div>
             <div class="text-right col-xs-4">
               <button on-click='show-complete-fav-table' class="btn btn-default" data-toggle="modal" data-target="#{{character}}-table-modal">more</button>
@@ -145,10 +162,10 @@
               </div>
               <div class="row" style="margin-top:10px">
                 <div class="col-xs-12">
-                  <button on-click='-3'class="btn btn-primary">-3</button>
-                  <button on-click='-1'class="btn btn-primary">-1</button>
-                  <button on-click='+1' class="btn btn-default">+1</button>
-                  <button on-click='+3' class="btn btn-default">+3</button>
+                  <button disabled="{{editLocked}}" on-click='-3'class="btn btn-primary">-3</button>
+                  <button disabled="{{editLocked}}" on-click='-1'class="btn btn-primary">-1</button>
+                  <button disabled="{{editLocked}}" on-click='+1' class="btn btn-default">+1</button>
+                  <button disabled="{{editLocked}}" on-click='+3' class="btn btn-default">+3</button>
                 </div>
               </div>
               <table class="table table-bordered" style="margin-top:10px">
@@ -187,5 +204,6 @@
       <!-- /modal dialog -->
     </script>
 
+    <div id="sync-overlay" role="status" aria-live="polite" hidden><span>同期確認中…</span></div>
   </body>
 </html>

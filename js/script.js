@@ -118,11 +118,38 @@ var oneDriveMsal = null;
 var oneDriveSaveTimer = null;
 var oneDriveSyncPromise = null;
 var oneDriveChecking = false;
+var oneDriveSigningIn = false;
+var oneDriveSavePromise = null;
+var oneDriveRevision = 0;
+var ONEDRIVE_TIMEOUT_MS = 15000;
 var oneDriveNotice = "pending";
+
+// Each awaited step races the same deadline. Late responses cannot apply data or clear warnings.
+async function with_onedrive_timeout(action) {
+  var controller = new AbortController();
+  var timer;
+  var deadline = new Promise(function(resolve, reject) {
+    timer = setTimeout(function() {
+      var error = new Error("OneDrive通信がタイムアウトしました");
+      error.name = "TimeoutError";
+      reject(error);
+      controller.abort();
+    }, ONEDRIVE_TIMEOUT_MS);
+  });
+  var operation = {
+    signal: controller.signal,
+    wait: function(promise) { return Promise.race([promise, deadline]); }
+  };
+  try {
+    return await action(operation);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 function update_sync_notice() {
   var used = localStorage.getItem(ONEDRIVE_USED_KEY) === "true";
-  var state = used ? oneDriveNotice : "";
+  var state = used || oneDriveSigningIn ? oneDriveNotice : "";
   var notice = $("#onedrive-notice");
   $("body").removeClass("sync-warning sync-error");
   notice.removeClass("alert-warning alert-danger");
@@ -133,7 +160,8 @@ function update_sync_notice() {
   $("body").addClass(failed ? "sync-error" : "sync-warning");
   notice.addClass(failed ? "alert-danger" : "alert-warning");
   var message = failed ? "同期できません。通信状態を確認し、再試行してください。" :
-    state === "signin" ? "再サインインが必要です。" : "同期を確認しています。";
+    state === "signin" ? "再サインインが必要です。" :
+    state === "signing-in" ? "サインイン中です。" : "同期を確認しています。";
   notice.text(message + "変更はこのPCに保存されます。他のPCの変更が未反映の可能性があります。");
 }
 
@@ -230,10 +258,14 @@ function apply_remote_settings(settings) {
 }
 
 function mark_local_settings_changed() {
+  oneDriveRevision++;
   localStorage.setItem(ONEDRIVE_LOCAL_UPDATED_KEY, new Date().toISOString());
 
   if (!oneDriveMsal || !oneDriveMsal.getActiveAccount())
     return;
+
+  if (oneDriveSigningIn) return;
+  set_onedrive_status("保存待ち", "text-muted");
 
   if (oneDriveSaveTimer)
     clearTimeout(oneDriveSaveTimer);
@@ -246,6 +278,10 @@ function mark_local_settings_changed() {
 
 function setSyncChecking(checking) {
   oneDriveChecking = checking;
+  $("#sync-overlay").prop("hidden", !checking);
+  Object.keys(ractiveTables).forEach(function(name) {
+    ractiveTables[name].set("editLocked", checking);
+  });
 }
 
 async function get_onedrive_access_token(interactive) {
@@ -290,125 +326,136 @@ async function get_onedrive_access_token(interactive) {
   }
 }
 
-async function ensure_onedrive_app_root(token) {
-  var response = await fetch(ONEDRIVE_GRAPH_BASE + "/me/drive/special/approot", {
+async function ensure_onedrive_app_root(token, operation) {
+  var response = await operation.wait(fetch(ONEDRIVE_GRAPH_BASE + "/me/drive/special/approot", {
+    signal: operation.signal,
     headers: { "Authorization": "Bearer " + token }
-  });
+  }));
   if (!response.ok)
     throw onedrive_http_error("App Folderの取得に失敗しました", response);
 }
 
-async function load_settings_from_onedrive(token) {
-  await ensure_onedrive_app_root(token);
+async function load_settings_from_onedrive(token, operation) {
+  await ensure_onedrive_app_root(token, operation);
 
   var url = ONEDRIVE_GRAPH_BASE + "/me/drive/special/approot:/" +
             encodeURIComponent(ONEDRIVE_SETTINGS_FILE) + ":/content";
-  var response = await fetch(url, {
+  var response = await operation.wait(fetch(url, {
+    signal: operation.signal,
     headers: { "Authorization": "Bearer " + token }
-  });
+  }));
 
   if (response.status === 404)
     return null;
   if (!response.ok)
     throw onedrive_http_error("settings.jsonの取得に失敗しました", response);
 
-  var settings = await response.json();
+  var settings = await operation.wait(response.json());
   if (!validate_remote_settings(settings))
     throw new Error("OneDrive上のsettings.jsonの形式が不正です");
   return settings;
 }
 
-async function upload_settings_to_onedrive(token, settings) {
-  await ensure_onedrive_app_root(token);
+async function upload_settings_to_onedrive(token, settings, operation) {
+  await ensure_onedrive_app_root(token, operation);
 
   var url = ONEDRIVE_GRAPH_BASE + "/me/drive/special/approot:/" +
             encodeURIComponent(ONEDRIVE_SETTINGS_FILE) + ":/content";
-  var response = await fetch(url, {
+  var response = await operation.wait(fetch(url, {
+    signal: operation.signal,
     method: "PUT",
     headers: {
       "Authorization": "Bearer " + token,
       "Content-Type": "text/plain; charset=utf-8"
     },
     body: JSON.stringify(settings, null, 2)
-  });
+  }));
 
   if (!response.ok)
     throw onedrive_http_error("settings.jsonの保存に失敗しました", response);
 }
 
-async function save_settings_to_onedrive(interactive) {
-  if (!oneDriveMsal)
-    return;
-
-  try {
-    set_onedrive_status("保存中...", "text-muted");
-    var token = await get_onedrive_access_token(interactive);
-    if (!token) {
-      set_onedrive_status("サインインが必要", "text-warning", "signin");
-      $("#onedrive-signin").text("OneDriveへサインイン");
-      return;
-    }
-
-    var settings = get_local_settings();
-    if (!settings.updatedAt) {
-      settings.updatedAt = new Date().toISOString();
-      localStorage.setItem(ONEDRIVE_LOCAL_UPDATED_KEY, settings.updatedAt);
-    }
-
-    await upload_settings_to_onedrive(token, settings);
-    remember_onedrive_use();
-    set_onedrive_status("同期済み", "text-success", "");
-    $("#onedrive-signin").text("アカウント変更");
-  } catch (error) {
-    console.error("OneDrive save failed:", error);
-    show_onedrive_error(error, "保存失敗");
-  }
+function show_onedrive_synced() {
+  remember_onedrive_use();
+  set_onedrive_status("同期済み", "text-success", "");
+  $("#onedrive-signin").text("アカウント変更");
 }
 
-async function sync_with_onedrive(interactive) {
-  if (!oneDriveMsal)
-    return;
-  if (oneDriveSyncPromise)
-    return oneDriveSyncPromise;
+function show_onedrive_signin_required() {
+  set_onedrive_status("サインインが必要", "text-warning", "signin");
+  $("#onedrive-signin").text("OneDriveへサインイン");
+}
 
+async function save_settings_to_onedrive() {
+  if (!oneDriveMsal || oneDriveSigningIn || oneDriveSyncPromise) return;
+  // Serialize saves so older uploads cannot overtake newer edits.
+  if (oneDriveSavePromise) {
+    await oneDriveSavePromise;
+    return save_settings_to_onedrive();
+  }
+  oneDriveSavePromise = (async function() {
+    try {
+      set_onedrive_status("保存中...", "text-muted");
+      await with_onedrive_timeout(async function(operation) {
+        var token = await operation.wait(get_onedrive_access_token(false));
+        if (!token) { show_onedrive_signin_required(); return; }
+        var settings = get_local_settings();
+        var revision = oneDriveRevision;
+        if (!settings.updatedAt) {
+          settings.updatedAt = new Date().toISOString();
+          localStorage.setItem(ONEDRIVE_LOCAL_UPDATED_KEY, settings.updatedAt);
+        }
+        await upload_settings_to_onedrive(token, settings, operation);
+        if (revision === oneDriveRevision) show_onedrive_synced();
+        else set_onedrive_status("保存待ち", "text-muted");
+      });
+    } catch (error) {
+      console.error("OneDrive save failed:", error);
+      show_onedrive_error(error, "保存失敗");
+    } finally {
+      oneDriveSavePromise = null;
+    }
+  })();
+  return oneDriveSavePromise;
+}
+
+async function sync_with_onedrive(interactive, loginToken) {
+  if (!oneDriveMsal) return;
+  if (oneDriveSyncPromise) return oneDriveSyncPromise;
+  if (oneDriveSaveTimer) {
+    clearTimeout(oneDriveSaveTimer);
+    oneDriveSaveTimer = null;
+  }
   oneDriveSyncPromise = (async function() {
     setSyncChecking(true);
     try {
       set_onedrive_status("確認中...", "text-muted");
-      var token = await get_onedrive_access_token(interactive);
-      if (!token) {
-        $("#onedrive-signin").text("OneDriveへサインイン");
-        set_onedrive_status("サインインが必要", "text-warning", "signin");
-        return;
-      }
-
-      var remote = await load_settings_from_onedrive(token);
-      if (!remote) {
-        await save_settings_to_onedrive(false);
-        return;
-      }
-
-      var localTime = get_local_sync_time();
-      var remoteTime = get_remote_sync_time(remote);
-
-      // ローカル側が新しい場合はOneDriveへ、それ以外はOneDrive側を採用する。
-      if (localTime > remoteTime) {
-        await save_settings_to_onedrive(false);
-      } else {
-        apply_remote_settings(remote);
-        remember_onedrive_use();
-        set_onedrive_status("同期済み", "text-success", "");
-        $("#onedrive-signin").text("アカウント変更");
-      }
+      await with_onedrive_timeout(async function(operation) {
+        if (oneDriveSavePromise) await operation.wait(oneDriveSavePromise);
+        // Interactive sign-in happens before this locked phase.
+        var token = loginToken || await operation.wait(get_onedrive_access_token(false));
+        if (!token) { show_onedrive_signin_required(); return; }
+        var remote = await load_settings_from_onedrive(token, operation);
+        if (!remote || get_local_sync_time() > get_remote_sync_time(remote)) {
+          var settings = get_local_settings();
+          if (!settings.updatedAt) {
+            settings.updatedAt = new Date().toISOString();
+            localStorage.setItem(ONEDRIVE_LOCAL_UPDATED_KEY, settings.updatedAt);
+          }
+          await upload_settings_to_onedrive(token, settings, operation);
+        } else {
+          apply_remote_settings(remote);
+        }
+        show_onedrive_synced();
+      });
     } catch (error) {
       console.error("OneDrive sync failed:", error);
-      show_onedrive_error(error, "同期失敗");
+      show_onedrive_error(error, error.name === "TimeoutError" ? "同期確認がタイムアウトしました" : "同期失敗");
     } finally {
       setSyncChecking(false);
       oneDriveSyncPromise = null;
     }
   })();
-
   return oneDriveSyncPromise;
 }
 
@@ -418,8 +465,13 @@ async function initialize_onedrive_sync() {
       return;
 
     // 明示的な操作ではアカウント選択画面を出し、選択後に同期する。
-    if (oneDriveChecking || oneDriveSyncPromise) return;
-    setSyncChecking(true);
+    if (oneDriveChecking || oneDriveSyncPromise || oneDriveSigningIn || oneDriveSavePromise) return;
+    oneDriveSigningIn = true;
+    if (oneDriveSaveTimer) {
+      clearTimeout(oneDriveSaveTimer);
+      oneDriveSaveTimer = null;
+    }
+    set_onedrive_status("サインイン中...", "text-warning", "signing-in");
     try {
       var loginResult = await oneDriveMsal.loginPopup({
         scopes: ONEDRIVE_SCOPES,
@@ -427,12 +479,13 @@ async function initialize_onedrive_sync() {
       });
       oneDriveMsal.setActiveAccount(loginResult.account);
       remember_onedrive_use();
-      await sync_with_onedrive(true);
+      await sync_with_onedrive(false, loginResult.accessToken);
     } catch (error) {
       console.error("OneDrive sign-in failed:", error);
       show_onedrive_error(error, "サインイン失敗");
     } finally {
-      setSyncChecking(false);
+      oneDriveSigningIn = false;
+      update_sync_notice();
     }
   });
 
@@ -442,24 +495,30 @@ async function initialize_onedrive_sync() {
     return;
   }
 
+  setSyncChecking(localStorage.getItem(ONEDRIVE_USED_KEY) === "true");
   try {
-    var msalModule = await import(MSAL_MODULE_URL);
-    oneDriveMsal = new msalModule.PublicClientApplication({
-      auth: {
-        clientId: ONEDRIVE_CLIENT_ID,
-        authority: "https://login.microsoftonline.com/consumers",
-        redirectUri: get_onedrive_redirect_uri()
-      },
-      cache: {
-        cacheLocation: "localStorage",
-        storeAuthStateInCookie: false
-      }
+    await with_onedrive_timeout(async function(operation) {
+      var msalModule = await operation.wait(import(MSAL_MODULE_URL));
+      oneDriveMsal = new msalModule.PublicClientApplication({
+        auth: {
+          clientId: ONEDRIVE_CLIENT_ID,
+          authority: "https://login.microsoftonline.com/consumers",
+          redirectUri: get_onedrive_redirect_uri()
+        },
+        cache: {
+          cacheLocation: "localStorage",
+          storeAuthStateInCookie: false
+        }
+      });
+      await operation.wait(oneDriveMsal.initialize());
     });
-    await oneDriveMsal.initialize();
   } catch (error) {
     console.error("MSAL initialization failed:", error);
     show_onedrive_error(error, "MSAL初期化失敗");
+    oneDriveMsal = null;
     return;
+  } finally {
+    setSyncChecking(false);
   }
 
   var accounts = oneDriveMsal.getAllAccounts();
@@ -469,7 +528,8 @@ async function initialize_onedrive_sync() {
     $("#onedrive-signin").text("アカウント変更");
     sync_with_onedrive(false);
   } else {
-    set_onedrive_status("サインインが必要", "text-warning", "signin");
+    if (localStorage.getItem(ONEDRIVE_USED_KEY) === "true") show_onedrive_signin_required();
+    else set_onedrive_status("ローカルのみ", "text-muted", "");
   }
 
   var hiddenSince = document.visibilityState === "hidden" ? Date.now() : null;
@@ -487,7 +547,7 @@ async function initialize_onedrive_sync() {
       return;
     if (!oneDriveMsal || !oneDriveMsal.getActiveAccount())
       return;
-    if (oneDriveSaveTimer)
+    if (oneDriveSaveTimer || oneDriveSavePromise || oneDriveSigningIn)
       return;
     sync_with_onedrive(false);
   });
@@ -503,6 +563,7 @@ $(function(){
       data: {
         character: name,
         index: index,
+        editLocked: oneDriveChecking,
         table: FAV_TABLES[name],
         normalize_index: function(num){
           return normalize_index(this.get().character, num);
@@ -517,24 +578,28 @@ $(function(){
     ractiveTables[name] = ractive;
 
     ractive.on('-3', function(event){
+      if (oneDriveChecking) return;
       var idx = normalize_index(ractive.get().character, ractive.get().index - 3);
       localStorage.setItem(ractive.get().character+"-index", idx)
       ractive.set('index', idx);
       mark_local_settings_changed();
     });
     ractive.on('-1', function(event){
+      if (oneDriveChecking) return;
       var idx = normalize_index(ractive.get().character, ractive.get().index - 1);
       localStorage.setItem(ractive.get().character+"-index", idx)
       ractive.set('index', idx);
       mark_local_settings_changed();
     });
     ractive.on('+1', function(event){
+      if (oneDriveChecking) return;
       var idx = normalize_index(ractive.get().character, ractive.get().index + 1);
       localStorage.setItem(ractive.get().character+"-index", idx)
       ractive.set('index', idx);
       mark_local_settings_changed();
     });
     ractive.on('+3', function(event){
+      if (oneDriveChecking) return;
       var idx = normalize_index(ractive.get().character, ractive.get().index + 3);
       localStorage.setItem(ractive.get().character+"-index", idx)
       ractive.set('index', idx);

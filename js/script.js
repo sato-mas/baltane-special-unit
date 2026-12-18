@@ -109,6 +109,7 @@ var ONEDRIVE_CLIENT_ID = "81ef77f2-2ef5-4077-a217-152f4161d538";
 var ONEDRIVE_SCOPES = ["Files.ReadWrite.AppFolder"];
 var ONEDRIVE_SETTINGS_FILE = "settings.json";
 var ONEDRIVE_LOCAL_UPDATED_KEY = "onedrive-sync-updated-at";
+var ONEDRIVE_USED_KEY = "onedrive-sync-used";
 var ONEDRIVE_GRAPH_BASE = "https://graph.microsoft.com/v1.0";
 var MSAL_MODULE_URL = "https://esm.unpkg.com/@azure/msal-browser@5.19.0?target=es2022";
 
@@ -116,13 +117,57 @@ var ractiveTables = {};
 var oneDriveMsal = null;
 var oneDriveSaveTimer = null;
 var oneDriveSyncPromise = null;
+var oneDriveChecking = false;
+var oneDriveNotice = "pending";
 
+function update_sync_notice() {
+  var used = localStorage.getItem(ONEDRIVE_USED_KEY) === "true";
+  var state = used ? oneDriveNotice : "";
+  var notice = $("#onedrive-notice");
+  $("body").removeClass("sync-warning sync-error");
+  notice.removeClass("alert-warning alert-danger");
+  notice.prop("hidden", !state);
+  if (!state) return;
+
+  var failed = state === "error";
+  $("body").addClass(failed ? "sync-error" : "sync-warning");
+  notice.addClass(failed ? "alert-danger" : "alert-warning");
+  var message = failed ? "同期できません。通信状態を確認し、再試行してください。" :
+    state === "signin" ? "再サインインが必要です。" : "同期を確認しています。";
+  notice.text(message + "変更はこのPCに保存されます。他のPCの変更が未反映の可能性があります。");
+}
+
+function remember_onedrive_use() {
+  localStorage.setItem(ONEDRIVE_USED_KEY, "true");
+  update_sync_notice();
+}
+
+function requires_onedrive_signin(error) {
+  return error && (error.name === "InteractionRequiredAuthError" ||
+    ["interaction_required", "login_required", "consent_required", "no_account_error", "user_cancelled"].indexOf(error.errorCode) !== -1 ||
+    error.status === 401);
+}
+
+function show_onedrive_error(error, message) {
+  var signin = requires_onedrive_signin(error);
+  set_onedrive_status(signin ? "サインインが必要" : message,
+    signin ? "text-warning" : "text-danger", signin ? "signin" : "error");
+  if (signin) $("#onedrive-signin").text("OneDriveへサインイン");
+}
+
+function onedrive_http_error(message, response) {
+  var error = new Error(message + " (HTTP " + response.status + ")");
+  error.status = response.status;
+  return error;
+}
 function get_onedrive_redirect_uri() {
   // MSAL Browser v5 の popup/redirect 用ブリッジページ。
   return new URL("redirect.html", window.location.href).href;
 }
 
-function set_onedrive_status(message, level) {
+function set_onedrive_status(message, level, noticeState) {
+  if (noticeState !== undefined) oneDriveNotice = noticeState;
+  update_sync_notice();
   var status = $("#onedrive-status");
   status.removeClass("text-muted text-success text-warning text-danger");
   status.addClass(level || "text-muted");
@@ -200,14 +245,7 @@ function mark_local_settings_changed() {
 }
 
 function setSyncChecking(checking) {
-  var overlay = document.getElementById("sync-overlay");
-  if (!overlay) return;
-
-  if (checking) {
-    overlay.classList.add("active");
-  } else {
-    overlay.classList.remove("active");
-  }
+  oneDriveChecking = checking;
 }
 
 async function get_onedrive_access_token(interactive) {
@@ -232,6 +270,8 @@ async function get_onedrive_access_token(interactive) {
     oneDriveMsal.setActiveAccount(account);
   }
 
+  remember_onedrive_use();
+
   try {
     var tokenResult = await oneDriveMsal.acquireTokenSilent({
       scopes: ONEDRIVE_SCOPES,
@@ -239,8 +279,8 @@ async function get_onedrive_access_token(interactive) {
     });
     return tokenResult.accessToken;
   } catch (error) {
-    if (!interactive)
-      return null;
+    if (!requires_onedrive_signin(error)) throw error;
+    if (!interactive) return null;
 
     var popupResult = await oneDriveMsal.acquireTokenPopup({
       scopes: ONEDRIVE_SCOPES,
@@ -255,7 +295,7 @@ async function ensure_onedrive_app_root(token) {
     headers: { "Authorization": "Bearer " + token }
   });
   if (!response.ok)
-    throw new Error("App Folderの取得に失敗しました (HTTP " + response.status + ")");
+    throw onedrive_http_error("App Folderの取得に失敗しました", response);
 }
 
 async function load_settings_from_onedrive(token) {
@@ -270,7 +310,7 @@ async function load_settings_from_onedrive(token) {
   if (response.status === 404)
     return null;
   if (!response.ok)
-    throw new Error("settings.jsonの取得に失敗しました (HTTP " + response.status + ")");
+    throw onedrive_http_error("settings.jsonの取得に失敗しました", response);
 
   var settings = await response.json();
   if (!validate_remote_settings(settings))
@@ -293,7 +333,7 @@ async function upload_settings_to_onedrive(token, settings) {
   });
 
   if (!response.ok)
-    throw new Error("settings.jsonの保存に失敗しました (HTTP " + response.status + ")");
+    throw onedrive_http_error("settings.jsonの保存に失敗しました", response);
 }
 
 async function save_settings_to_onedrive(interactive) {
@@ -304,7 +344,8 @@ async function save_settings_to_onedrive(interactive) {
     set_onedrive_status("保存中...", "text-muted");
     var token = await get_onedrive_access_token(interactive);
     if (!token) {
-      set_onedrive_status("ローカルのみ", "text-muted");
+      set_onedrive_status("サインインが必要", "text-warning", "signin");
+      $("#onedrive-signin").text("OneDriveへサインイン");
       return;
     }
 
@@ -315,11 +356,12 @@ async function save_settings_to_onedrive(interactive) {
     }
 
     await upload_settings_to_onedrive(token, settings);
-    set_onedrive_status("同期済み", "text-success");
+    remember_onedrive_use();
+    set_onedrive_status("同期済み", "text-success", "");
     $("#onedrive-signin").text("アカウント変更");
   } catch (error) {
     console.error("OneDrive save failed:", error);
-    set_onedrive_status("保存失敗", "text-danger");
+    show_onedrive_error(error, "保存失敗");
   }
 }
 
@@ -335,7 +377,8 @@ async function sync_with_onedrive(interactive) {
       set_onedrive_status("確認中...", "text-muted");
       var token = await get_onedrive_access_token(interactive);
       if (!token) {
-        set_onedrive_status("サインインが必要", "text-muted");
+        $("#onedrive-signin").text("OneDriveへサインイン");
+        set_onedrive_status("サインインが必要", "text-warning", "signin");
         return;
       }
 
@@ -353,12 +396,13 @@ async function sync_with_onedrive(interactive) {
         await save_settings_to_onedrive(false);
       } else {
         apply_remote_settings(remote);
-        set_onedrive_status("同期済み", "text-success");
+        remember_onedrive_use();
+        set_onedrive_status("同期済み", "text-success", "");
         $("#onedrive-signin").text("アカウント変更");
       }
     } catch (error) {
       console.error("OneDrive sync failed:", error);
-      set_onedrive_status("同期失敗", "text-danger");
+      show_onedrive_error(error, "同期失敗");
     } finally {
       setSyncChecking(false);
       oneDriveSyncPromise = null;
@@ -374,21 +418,26 @@ async function initialize_onedrive_sync() {
       return;
 
     // 明示的な操作ではアカウント選択画面を出し、選択後に同期する。
+    if (oneDriveChecking || oneDriveSyncPromise) return;
+    setSyncChecking(true);
     try {
       var loginResult = await oneDriveMsal.loginPopup({
         scopes: ONEDRIVE_SCOPES,
         prompt: "select_account"
       });
       oneDriveMsal.setActiveAccount(loginResult.account);
+      remember_onedrive_use();
       await sync_with_onedrive(true);
     } catch (error) {
       console.error("OneDrive sign-in failed:", error);
-      set_onedrive_status("サインイン失敗", "text-danger");
+      show_onedrive_error(error, "サインイン失敗");
+    } finally {
+      setSyncChecking(false);
     }
   });
 
   if (!onedrive_is_configured()) {
-    set_onedrive_status("client ID未設定", "text-warning");
+    set_onedrive_status("client ID未設定", "text-warning", "error");
     $("#onedrive-signin").prop("disabled", true);
     return;
   }
@@ -409,17 +458,18 @@ async function initialize_onedrive_sync() {
     await oneDriveMsal.initialize();
   } catch (error) {
     console.error("MSAL initialization failed:", error);
-    set_onedrive_status("MSAL初期化失敗", "text-danger");
+    show_onedrive_error(error, "MSAL初期化失敗");
     return;
   }
 
   var accounts = oneDriveMsal.getAllAccounts();
   if (accounts.length > 0) {
+    remember_onedrive_use();
     oneDriveMsal.setActiveAccount(accounts[0]);
     $("#onedrive-signin").text("アカウント変更");
     sync_with_onedrive(false);
   } else {
-    set_onedrive_status("サインインが必要", "text-muted");
+    set_onedrive_status("サインインが必要", "text-warning", "signin");
   }
 
   var hiddenSince = document.visibilityState === "hidden" ? Date.now() : null;
@@ -502,5 +552,6 @@ $(function(){
     create_table(CHARACTERS[i], get_default_index(CHARACTERS[i]));
   }
 
+  update_sync_notice();
   initialize_onedrive_sync();
 });

@@ -11,18 +11,12 @@
     <link href="//cdnjs.cloudflare.com/ajax/libs/awesome-bootstrap-checkbox/0.3.5/awesome-bootstrap-checkbox.min.css" rel="stylesheet">
 
     <style>
-      #sync-overlay {
-          display: none;
-          position: fixed;
-          inset: 0;
-          background: rgba(255, 255, 255, 0.5);
-          z-index: 9999;
-          cursor: wait;
-        }
-
-        #sync-overlay.active {
-          display: block;
-        }
+      body.sync-warning, body.sync-warning .modal-content {
+        background-color: #fff8db;
+      }
+      body.sync-error, body.sync-error .modal-content {
+        background-color: #fde8e8;
+      }
     </style>
   </head>
 
@@ -43,6 +37,7 @@
           <button id="onedrive-signin" type="button" class="btn btn-default btn-xs" style="margin-left:8px">OneDriveへサインイン</button>
         </div>
       </div>
+      <p id="onedrive-notice" class="alert" role="status" aria-live="polite" hidden></p>
       <!-- /OneDrive sync -->
       <!-- checkboxes -->
       <section>
@@ -191,6 +186,6 @@
       </div>
       <!-- /modal dialog -->
     </script>
-    <div id="sync-overlay"></div>
+
   </body>
 </html>

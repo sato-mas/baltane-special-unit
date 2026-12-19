@@ -122,7 +122,7 @@ var oneDriveSigningIn = false;
 var oneDriveSavePromise = null;
 var oneDriveRevision = 0;
 var ONEDRIVE_TIMEOUT_MS = 15000;
-var oneDriveNotice = "pending";
+var oneDriveDisplayState = "pending";
 
 // Each awaited step races the same deadline. Late responses cannot apply data or clear warnings.
 async function with_onedrive_timeout(action) {
@@ -147,27 +147,16 @@ async function with_onedrive_timeout(action) {
   }
 }
 
-function update_sync_notice() {
+function update_sync_background() {
   var used = localStorage.getItem(ONEDRIVE_USED_KEY) === "true";
-  var state = used || oneDriveSigningIn ? oneDriveNotice : "";
-  var notice = $("#onedrive-notice");
   $("body").removeClass("sync-warning sync-error");
-  notice.removeClass("alert-warning alert-danger");
-  notice.prop("hidden", !state);
-  if (!state) return;
-
-  var failed = state === "error";
-  $("body").addClass(failed ? "sync-error" : "sync-warning");
-  notice.addClass(failed ? "alert-danger" : "alert-warning");
-  var message = failed ? "同期できません。通信状態を確認し、再試行してください。" :
-    state === "signin" ? "再サインインが必要です。" :
-    state === "signing-in" ? "サインイン中です。" : "同期を確認しています。";
-  notice.text(message + "変更はこのPCに保存されます。他のPCの変更が未反映の可能性があります。");
+  if (!used || oneDriveChecking) return;
+  if (oneDriveDisplayState === "signin") $("body").addClass("sync-warning");
+  if (oneDriveDisplayState === "error") $("body").addClass("sync-error");
 }
-
 function remember_onedrive_use() {
   localStorage.setItem(ONEDRIVE_USED_KEY, "true");
-  update_sync_notice();
+  update_sync_background();
 }
 
 function requires_onedrive_signin(error) {
@@ -193,9 +182,9 @@ function get_onedrive_redirect_uri() {
   return new URL("redirect.html", window.location.href).href;
 }
 
-function set_onedrive_status(message, level, noticeState) {
-  if (noticeState !== undefined) oneDriveNotice = noticeState;
-  update_sync_notice();
+function set_onedrive_status(message, level, displayState) {
+  if (displayState !== undefined) oneDriveDisplayState = displayState;
+  update_sync_background();
   var status = $("#onedrive-status");
   status.removeClass("text-muted text-success text-warning text-danger");
   status.addClass(level || "text-muted");
@@ -265,7 +254,7 @@ function mark_local_settings_changed() {
     return;
 
   if (oneDriveSigningIn) return;
-  set_onedrive_status("保存待ち", "text-muted");
+  set_onedrive_status("保存待ち", "text-muted", "");
 
   if (oneDriveSaveTimer)
     clearTimeout(oneDriveSaveTimer);
@@ -278,6 +267,7 @@ function mark_local_settings_changed() {
 
 function setSyncChecking(checking) {
   oneDriveChecking = checking;
+  update_sync_background();
   $("#sync-overlay").prop("hidden", !checking);
   Object.keys(ractiveTables).forEach(function(name) {
     ractiveTables[name].set("editLocked", checking);
@@ -395,7 +385,7 @@ async function save_settings_to_onedrive() {
   }
   oneDriveSavePromise = (async function() {
     try {
-      set_onedrive_status("保存中...", "text-muted");
+      set_onedrive_status("保存中...", "text-muted", "");
       await with_onedrive_timeout(async function(operation) {
         var token = await operation.wait(get_onedrive_access_token(false));
         if (!token) { show_onedrive_signin_required(); return; }
@@ -407,7 +397,7 @@ async function save_settings_to_onedrive() {
         }
         await upload_settings_to_onedrive(token, settings, operation);
         if (revision === oneDriveRevision) show_onedrive_synced();
-        else set_onedrive_status("保存待ち", "text-muted");
+        else set_onedrive_status("保存待ち", "text-muted", "");
       });
     } catch (error) {
       console.error("OneDrive save failed:", error);
@@ -485,7 +475,7 @@ async function initialize_onedrive_sync() {
       show_onedrive_error(error, "サインイン失敗");
     } finally {
       oneDriveSigningIn = false;
-      update_sync_notice();
+      update_sync_background();
     }
   });
 
@@ -617,6 +607,6 @@ $(function(){
     create_table(CHARACTERS[i], get_default_index(CHARACTERS[i]));
   }
 
-  update_sync_notice();
+  update_sync_background();
   initialize_onedrive_sync();
 });

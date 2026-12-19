@@ -25,7 +25,7 @@ const remote={updatedAt:'2099-01-01','dai-index':5,'eyrlys-index':0,'elsie-index
 let response=deferred();
 fetch=()=>response.promise;
 let syncing=sync_with_onedrive(false);
-assert(oneDriveChecking && !elements['#sync-overlay'].hidden,'sync overlay');
+assert(oneDriveChecking && !elements['#sync-overlay'].hidden && elements.body.classes.size===0,'sync overlay on white');
 for(const table of Object.values(ractiveTables)) for(const n of ['-3','-1','+1','+3'])table.handlers[n]();
 assert(localStorage.getItem('dai-index')===null,'all update actions guarded');
 await flush();
@@ -37,7 +37,7 @@ ractiveTables.dai.handlers['+1']();
 assert(localStorage.getItem('dai-index')==='1','edits after timeout');
 response.resolve({ok:true,json:async()=>remote});
 await flush();
-assert(localStorage.getItem('dai-index')==='1' && elements.body.classes.has('sync-error'),'late response cannot apply data or clear warning');
+assert(localStorage.getItem('dai-index')==='1' && elements['#onedrive-status'].text.includes('保存待ち'),'late response cannot apply data or change current status');
 fetch=async()=>({ok:true,json:async()=>remote});
 await sync_with_onedrive(false);
 assert(!oneDriveChecking && localStorage.getItem('dai-index')==='5' && elements.body.classes.size===0,'successful sync unlocks and clears warning');
@@ -73,7 +73,7 @@ get_onedrive_redirect_uri=()=>'https://example.test/redirect.html';
 ready();await flush();
 assert(elements['#onedrive-status'].text.includes('ローカルのみ') && !oneDriveChecking,'unused init local only');
 const clicking=elements['#onedrive-signin'].click();
-assert(oneDriveSigningIn && !oneDriveChecking && elements.body.classes.has('sync-warning'),'login popup yellow and unlocked');
+assert(oneDriveSigningIn && !oneDriveChecking && elements.body.classes.size===0,'login popup white and unlocked');
 ractiveTables.dai.handlers['+1']();
 assert(localStorage.getItem('dai-index')==='1','login popup permits edits');
 loginResolve({account:{},accessToken:'test'});await flush();
@@ -81,7 +81,7 @@ assert(oneDriveChecking && !elements['#sync-overlay'].hidden,'post-login check l
 [...timers.values()].find(t=>t.ms===15000).fn();
 await clicking;
 assert(!oneDriveChecking && !oneDriveSigningIn && elements.body.classes.has('sync-error'),'post-login timeout recovers');
-return 'PASS: local-only initial state, sign-in yellow and editable, post-login lock, timeout recovery';
+return 'PASS: local-only initial state, sign-in white and editable, post-login lock, timeout recovery';
 `;
 
 async function main() {
